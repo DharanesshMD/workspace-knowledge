@@ -352,7 +352,7 @@ pub fn status(dir: &Path) -> Result<Value, String> {
         }
     }
     Ok(
-        json!({"capture_gap":dir.join("capture-gap.json").exists(),"hold_reasons":reasons,"message_complete":complete,"held":held,"partial":partial,"cancelled":cancelled,"last_callback":last,"counts_capped":ids.len()==100,"missed_initial_sessions":"undetectable","automatic_publication":false,"antigravity_terminal_attribution":"unverified"}),
+        json!({"capture_gap":crate::gap::blocks_all(dir),"hold_reasons":reasons,"message_complete":complete,"held":held,"partial":partial,"cancelled":cancelled,"last_callback":last,"counts_capped":ids.len()==100,"missed_initial_sessions":"undetectable","automatic_publication":false,"antigravity_terminal_attribution":"unverified"}),
     )
 }
 

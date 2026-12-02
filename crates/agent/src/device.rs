@@ -310,7 +310,7 @@ fn report_content(
         queue,
         reason: if r.settings.paused {
             Reason::RemotePause
-        } else if dir.join("capture-gap.json").exists() {
+        } else if crate::gap::blocks_all(dir) {
             Reason::CaptureGap
         } else {
             Reason::None

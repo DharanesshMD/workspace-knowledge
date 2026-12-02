@@ -7,6 +7,7 @@ mod cursor_capture;
 mod cursor_source;
 mod daemon;
 mod device;
+mod gap;
 mod memory_import;
 mod memory_map;
 mod memory_sources;
@@ -240,11 +241,34 @@ fn stdin_limited() -> Result<String, String> {
     }
     Ok(s)
 }
+/// A hook event that could not be handed to `serve`; its session was recorded as incomplete.
+const DELIVERY_FAILED: &str = "capture delivery failed";
+/// When an enrolled native client was updated (or its approval changed), its hooks can no longer
+/// be verified. Turn native capture off for that client alone, rather than stopping every
+/// draft: its records are already re-checked against the current enrollment before drafting.
+fn native_capture_off(dir: &std::path::Path, client: &str, error: &str) -> bool {
+    let Ok(native) = native_enrollment::parse_client(client) else {
+        return false;
+    };
+    if !matches!(
+        error,
+        "native_version_unverified" | "native_enrollment_changed"
+    ) {
+        return false;
+    }
+    if native_enrollment::disable(dir, native).is_err() {
+        return false;
+    }
+    eprintln!("workspace knowledge: native capture for {client} is now off ({error}); run `wk-agent native-enroll` again once the installed version is supported");
+    true
+}
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
     let fallback = match &cli.command {
-        Command::Hook { client, event } => Some(wk_adapters::success(client, event)),
+        Command::Hook { client, event } => {
+            Some((client.clone(), wk_adapters::success(client, event)))
+        }
         _ => None,
     };
     let directory = cli.state_dir.clone();
@@ -253,9 +277,13 @@ async fn main() {
         Ok(Value::String(text)) if raw => print!("{text}"),
         Ok(v) => println!("{v}"),
         Err(e) => {
-            if let Some(output) = fallback {
+            if let Some((client, output)) = fallback {
                 if let Ok(dir) = state::private_dir(&directory, false) {
-                    let _ = state::save(&dir.join("capture-gap.json"), &json!({"gap":true}));
+                    // A failed delivery already recorded its session; a client whose version or
+                    // approval changed is switched off instead; anything else stops drafting.
+                    if e != DELIVERY_FAILED && !native_capture_off(&dir, &client, &e) {
+                        let _ = gap::record(&dir, None);
+                    }
                 }
                 println!("{output}");
                 eprintln!("workspace knowledge capture unavailable; coverage is partial");
@@ -419,8 +447,8 @@ async fn run(cli: Cli) -> Result<Value, String> {
                 .await
                 .is_err()
             {
-                state::save(&state.join("capture-gap.json"), &json!({"gap":true}))?;
-                return Err("capture delivery failed".into());
+                gap::record(&state, gap::session_of(&state, &client, &input).as_deref())?;
+                return Err(DELIVERY_FAILED.into());
             }
             // Team notices are best effort and bounded so the agent is never held up.
             let context = tokio::time::timeout(
@@ -499,10 +527,7 @@ async fn run(cli: Cli) -> Result<Value, String> {
                     store.ack(&id)?;
                 }
             }
-            let gap = state.join("capture-gap.json");
-            if gap.exists() {
-                std::fs::remove_file(gap).map_err(|_| "cannot clear gap marker")?;
-            }
+            gap::clear(&state)?;
             Ok(json!({"closed_pending_sessions":true,"new_client_session_required":true}))
         }
         Command::Doctor => {
@@ -523,7 +548,7 @@ async fn run(cli: Cli) -> Result<Value, String> {
                 .as_ref()
                 .is_ok_and(|b| auto_publish::enabled(&state, &c, b));
             Ok(
-                json!({"native_clients":native_capture::status(&state).unwrap_or(json!({"unavailable":true})),"native_cursor":cursor_capture::status(&state).unwrap_or(json!({"unavailable":true})),"code_change_protection":protection::status(&state),"summarizer":summarizer_status(&c),"scope_approved":b.is_ok(),"native_key_available":secure,"membership_current":member,"collector":daemon,"clients":wk_adapters::capabilities(),"mcp_handshake":"not_checked","auto_publish":auto_publish,"publication":if auto_publish {"assistant_cards_without_review"} else {"review_required"}}),
+                json!({"native_clients":native_capture::status(&state).unwrap_or(json!({"unavailable":true})),"native_cursor":cursor_capture::status(&state).unwrap_or(json!({"unavailable":true})),"code_change_protection":protection::status(&state),"summarizer":summarizer_status(&c),"scope_approved":b.is_ok(),"native_key_available":secure,"membership_current":member,"collector":daemon,"clients":wk_adapters::capabilities(),"mcp_handshake":"not_checked","capture_gap":gap::status(&state),"auto_publish":auto_publish,"publication":if auto_publish {"assistant_cards_without_review"} else {"review_required"}}),
             )
         }
         Command::Config { client } => wk_adapters::config(

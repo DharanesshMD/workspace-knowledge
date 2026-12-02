@@ -8,6 +8,9 @@ pub fn explain(code: &str) -> Option<String> {
         "cursor_version_unavailable" => "Cursor's installed version could not be read from /Applications/Cursor.app, so private recovery stays off",
         "native_enrollment_changed" => "the enrolled client version, workspace or consent no longer matches what was approved (a client update changes the version); re-enroll after checking that the new version is supported",
         "native_platform_unsupported" => "native capture is only supported on macOS; use the assistant-written flow or an explicit export instead",
+        "native_version_unverified" => "the installed client is not the version this capture adapter was tested with, so native capture stays off; team context and sharing over MCP still work on any version",
+        "native_version_unavailable" => "the installed client's version could not be read, so native capture stays off; check that the client's command-line tool is on PATH",
+        "collector_authorization_denied" => "the server refused this collector: your membership may have changed or the device was revoked; check the Devices page, then run `wk-agent --state-dir DIR device login`",
         _ => return None,
     };
     Some(format!("{text}; {TABLE}"))
@@ -22,6 +25,9 @@ mod tests {
             "cursor_version_unavailable",
             "native_enrollment_changed",
             "native_platform_unsupported",
+            "native_version_unverified",
+            "native_version_unavailable",
+            "collector_authorization_denied",
         ] {
             let text = explain(code).unwrap();
             assert!(

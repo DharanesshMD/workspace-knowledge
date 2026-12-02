@@ -78,7 +78,8 @@ async fn hook(
         Ok(None) => Ok(Json(json!({"ignored":true}))),
         Err(_) => {
             a.gaps.fetch_add(1, Ordering::Relaxed);
-            let _ = state::save(&a.dir.join("capture-gap.json"), &json!({"gap":true}));
+            let session = crate::gap::session_of(&a.dir, &request.client, &request.payload);
+            let _ = crate::gap::record(&a.dir, session.as_deref());
             Err(StatusCode::SERVICE_UNAVAILABLE)
         }
     }

@@ -306,7 +306,7 @@ pub async fn reconcile_one(dir: &Path, key: &str) -> Result<(), String> {
     }
     let original = session.clone();
     let result = async {
-        if dir.join("capture-gap.json").exists() {
+        if crate::gap::blocks_all(dir) {
             return Err("capture_gap".to_string());
         }
         let c = state::load(dir)?;
