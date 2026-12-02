@@ -188,6 +188,7 @@ async fn share_route_refuses_what_it_should() {
     let (status, body) = post(&app, "author-token", "/v1/share", leaked).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["error"], "sensitive_summary");
+    assert_eq!(body["rule"], "keyword:password");
     assert!(!body.to_string().contains("CANARY"));
     // A caller cannot supply provenance or any other card field, or leave out required text.
     for (field, value) in [

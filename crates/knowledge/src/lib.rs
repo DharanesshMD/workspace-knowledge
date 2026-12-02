@@ -68,8 +68,11 @@ pub enum AutoPublish {
     Off,
     Only(Vec<String>),
 }
+/// The server only ever receives summaries, never raw conversation, so it screens them as
+/// written text. Drafts quoted from a conversation get the stricter raw screen on the
+/// developer's machine before they are sent.
 fn validate_shared_body(body: &serde_json::Value) -> Result<(), Error> {
-    if wk_summarize::sensitive(&body.to_string()) {
+    if wk_summarize::written_sensitive(&body.to_string()) {
         Err(Error::Invalid)
     } else {
         Ok(())

@@ -475,7 +475,7 @@ mod tests {
         let now = crate::daemon::now().unwrap();
         let mut record: Value =
             serde_json::from_slice(&f.store.read_record(&id, now).unwrap().unwrap()).unwrap();
-        record["card"]["rationale"] = json!(["pass", "word"].concat());
+        record["card"]["rationale"] = json!(["pass", "word=hunter2"].concat());
         f.store
             .update(&id, now, assistant_draft::TTL, |_| {
                 Ok(serde_json::to_vec(&record).unwrap())

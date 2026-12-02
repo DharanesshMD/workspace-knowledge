@@ -156,7 +156,7 @@ async fn search(
 ) -> Result<Json<Value>, Failure> {
     let who = actor(&api, &headers).await?;
     let request = parse(body)?;
-    if wk_summarize::sensitive(&request.query) {
+    if wk_summarize::written_sensitive(&request.query) {
         return Err(Failure(StatusCode::UNPROCESSABLE_ENTITY, "sensitive_query"));
     }
     Ok(Json(
@@ -170,7 +170,7 @@ async fn submit(
 ) -> Result<Json<Value>, Failure> {
     let who = actor(&api, &headers).await?;
     let request = parse(body)?;
-    if wk_summarize::sensitive(
+    if wk_summarize::written_sensitive(
         &serde_json::to_string(&request.card)
             .map_err(|_| Failure(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request"))?,
     ) {
@@ -226,9 +226,11 @@ fn share_failure(e: wk_knowledge::share::ShareError) -> Response {
             Json(json!({"error":"service_required","services":services})),
         )
             .into_response(),
-        ShareError::Sensitive => {
-            Failure(StatusCode::UNPROCESSABLE_ENTITY, "sensitive_summary").into_response()
-        }
+        ShareError::Sensitive(rule) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error":"sensitive_summary","rule":rule})),
+        )
+            .into_response(),
         ShareError::Failed(e) => Failure::from(e).into_response(),
     }
 }
@@ -418,7 +420,7 @@ async fn activity(
 ) -> Result<Json<Value>, Failure> {
     let a = actor(&api, &headers).await?;
     let update = parse(body)?;
-    if wk_summarize::sensitive(&update.intent) {
+    if wk_summarize::written_sensitive(&update.intent) {
         return Err(Failure(
             StatusCode::UNPROCESSABLE_ENTITY,
             "sensitive_intent",

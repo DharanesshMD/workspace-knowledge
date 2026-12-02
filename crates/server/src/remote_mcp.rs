@@ -36,7 +36,7 @@ struct Context {
 fn default_budget() -> usize {
     2000
 }
-fn error(message: &'static str) -> ErrorData {
+fn error(message: impl Into<std::borrow::Cow<'static, str>>) -> ErrorData {
     ErrorData::invalid_params(message, None)
 }
 fn output(v: Value) -> Result<CallToolResult, ErrorData> {
@@ -239,8 +239,8 @@ impl KnowledgeMcp {
         wk_contracts::reject_collector_only_fields(&args.card)
             .map_err(|_| error("provenance is set only by the collector"))?;
         wk_contracts::validate_card(&args.card).map_err(|_| error("invalid summary card"))?;
-        if wk_summarize::sensitive(&args.card.to_string()) {
-            return Err(error("summary requires private review"));
+        if let Some(rule) = wk_summarize::written_sensitive_reason(&args.card.to_string()) {
+            return Err(error(format!("summary requires private review ({rule})")));
         }
         output(
             self.request(
@@ -282,7 +282,9 @@ impl KnowledgeMcp {
                     ),
                     Some(json!({"error":"service_required","services":services})),
                 ),
-                ShareError::Sensitive => error("summary requires private review"),
+                ShareError::Sensitive(rule) => {
+                    error(format!("summary requires private review ({rule})"))
+                }
                 ShareError::Failed(wk_knowledge::Error::Denied) => {
                     error("share denied: you do not hold that service in this product")
                 }
@@ -337,7 +339,7 @@ impl KnowledgeMcp {
         Parameters(args): Parameters<Feedback>,
     ) -> Result<CallToolResult, ErrorData> {
         let id = uuid::Uuid::parse_str(&args.card_id).map_err(|_| error("invalid card ID"))?;
-        if wk_summarize::sensitive(&format!("{} {}", args.issue, args.suggestion)) {
+        if wk_summarize::written_sensitive(&format!("{} {}", args.issue, args.suggestion)) {
             return Err(error("sensitive feedback rejected"));
         }
         output(self.request(&format!("/v1/cards/{id}/feedback"),Some(json!({"product":self.product,"revision":args.revision,"issue":args.issue,"suggestion":args.suggestion}))).await?)
@@ -450,8 +452,10 @@ impl KnowledgeMcp {
         &self,
         Parameters(args): Parameters<Search>,
     ) -> Result<CallToolResult, ErrorData> {
-        if wk_summarize::sensitive(&args.query) {
-            return Err(error("sensitive retrieval query rejected"));
+        if let Some(rule) = wk_summarize::written_sensitive_reason(&args.query) {
+            return Err(error(format!(
+                "sensitive retrieval query rejected ({rule})"
+            )));
         }
         if args.limit == 0 || args.limit > 20 {
             return Err(error("limit must be between 1 and 20"));
@@ -493,8 +497,10 @@ impl KnowledgeMcp {
         &self,
         Parameters(args): Parameters<Context>,
     ) -> Result<CallToolResult, ErrorData> {
-        if wk_summarize::sensitive(&args.query) {
-            return Err(error("sensitive retrieval query rejected"));
+        if let Some(rule) = wk_summarize::written_sensitive_reason(&args.query) {
+            return Err(error(format!(
+                "sensitive retrieval query rejected ({rule})"
+            )));
         }
         if !(64..=2000).contains(&args.budget_tokens) {
             return Err(error("budget_tokens must be between 64 and 2000"));

@@ -201,7 +201,7 @@ impl Knowledge {
             return Ok(false);
         }
         if vector.is_some()
-            && (pending.text.len() > 16384 || wk_summarize::sensitive(&pending.text))
+            && (pending.text.len() > 16384 || wk_summarize::written_sensitive(&pending.text))
         {
             return Err(Error::Invalid);
         }

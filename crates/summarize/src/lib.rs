@@ -14,8 +14,15 @@ pub struct Extract {
     pub open_questions: Vec<String>,
     pub sensitive: bool,
 }
+/// Whether raw or quoted source text (conversation turns, drafts that quote them, imported
+/// notes) needs private review. See [`sensitive_reason`].
 pub fn sensitive(text: &str) -> bool {
     sensitive_reason(text).is_some()
+}
+/// Whether text written for the team (a shared summary, an assistant-written card) or a search
+/// query needs private review. See [`written_sensitive_reason`].
+pub fn written_sensitive(text: &str) -> bool {
+    written_sensitive_reason(text).is_some()
 }
 
 fn looks_like_email(token: &str) -> bool {
@@ -177,9 +184,221 @@ fn looks_like_street_address(text: &str) -> bool {
     })
 }
 
-/// Which deterministic rule flags `text` (a fixed label, never the matched content).
-/// Contact patterns are deliberately conservative and are not complete PII detection.
+/// Characters that can belong to a key, token or identifier.
+fn token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '/' | '=')
+}
+
+/// A run of key characters that starts like a known provider key and is long enough to be
+/// one: `sk-…`, `ghp_…`, `AKIA…`. Runs that merely contain a prefix (`task-queue`,
+/// `Slovakia`) are not.
+fn prefixed_key(text: &str) -> Option<&'static str> {
+    const PREFIXES: &[(&str, &str)] = &[
+        ("sk-", "prefix:sk-"),
+        ("sk_", "prefix:sk-"),
+        ("ghp_", "prefix:ghp_"),
+        ("gho_", "prefix:ghp_"),
+        ("github_pat_", "prefix:ghp_"),
+        ("xoxb-", "prefix:xox"),
+        ("xoxp-", "prefix:xox"),
+        ("akia", "prefix:akia"),
+        ("aiza", "prefix:aiza"),
+    ];
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .filter(|run| run.len() >= 16)
+        .find_map(|run| {
+            let lower = run.to_ascii_lowercase();
+            PREFIXES
+                .iter()
+                .find(|(prefix, _)| lower.starts_with(prefix))
+                .map(|(_, label)| *label)
+        })
+}
+
+/// A credential name with a value assigned to it: `password=x`, `DB_PASSWORD: x`,
+/// `"api_key": "x"`, `--password x`, `Authorization: Bearer x`. The bare words ("reset the
+/// password", "a secrets manager", "the access_token field") are ordinary engineering prose.
+fn credential_assignment(text: &str) -> Option<&'static str> {
+    const NAMES: &[(&str, &str)] = &[
+        ("password", "keyword:password"),
+        ("passwd", "keyword:password"),
+        ("passphrase", "keyword:password"),
+        ("apikey", "keyword:api_key"),
+        ("accesstoken", "keyword:access_token"),
+        ("privatekey", "keyword:private_key"),
+        ("secret", "keyword:secret"),
+    ];
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        let c = bytes[at] as char;
+        if !(c.is_ascii_alphanumeric() || c == '_') {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < bytes.len() && {
+            let c = bytes[at] as char;
+            c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')
+        } {
+            at += 1;
+        }
+        let ident = &text[start..at];
+        let squashed: String = ident
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if squashed == "bearer" && bearer_value(&text[at..]) {
+            return Some("keyword:bearer");
+        }
+        let Some((_, label)) = NAMES.iter().find(|(name, _)| squashed.contains(name)) else {
+            continue;
+        };
+        let flag = text[..start].ends_with("--");
+        if assigned_value(&text[at..], flag) {
+            return Some(label);
+        }
+    }
+    None
+}
+
+/// Whether what follows a credential name assigns it a real value, rather than comparing it
+/// (`==`, `=>`), naming a type (`password: String`), referring to one (`${DB_PASSWORD}`) or
+/// labelling prose ("Password: must be rotated"). After a bare `:` only a quoted or
+/// token-shaped value counts, because prose uses that form too.
+fn assigned_value(rest: &str, flag: bool) -> bool {
+    let quotes = ['"', '\'', '`', '\\'];
+    let rest = rest.trim_start_matches(quotes);
+    let spaced = rest.trim_start_matches([' ', '\t']);
+    let (value, colon) = if let Some(after) = spaced.strip_prefix('=') {
+        if after.starts_with(['=', '>']) {
+            return false;
+        }
+        (after, false)
+    } else if let Some(after) = spaced.strip_prefix(':') {
+        if after.starts_with(':') {
+            return false;
+        }
+        (after, true)
+    } else if flag && spaced.len() < rest.len() {
+        (spaced, false)
+    } else {
+        return false;
+    };
+    let value = value.trim_start_matches([' ', '\t']);
+    let unquoted = value.trim_start_matches(quotes);
+    let quoted = unquoted.len() < value.len();
+    let word: String = unquoted
+        .chars()
+        .take_while(|c| {
+            !c.is_whitespace() && !matches!(c, ',' | ';' | ')' | '}' | ']') && !quotes.contains(c)
+        })
+        .collect();
+    const TYPES: &[&str] = &[
+        "string",
+        "str",
+        "&str",
+        "option",
+        "bool",
+        "boolean",
+        "number",
+        "int",
+        "bytes",
+        "vec",
+        "secretstring",
+        "null",
+        "none",
+        "undefined",
+    ];
+    let base = word
+        .split('<')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let token_shaped = word.chars().any(|c| !c.is_ascii_alphabetic())
+        || word.chars().skip(1).any(|c| c.is_ascii_uppercase());
+    !word.is_empty()
+        && !word.starts_with(['$', '<', '{', '[', '(', '*', '-'])
+        && !TYPES.contains(&base.as_str())
+        && (!colon || quoted || token_shaped)
+}
+
+/// `Bearer` followed by something token-shaped rather than an ordinary word ("a bearer token").
+fn bearer_value(rest: &str) -> bool {
+    let rest = rest.trim_start_matches([' ', '\t']);
+    let word: String = rest.chars().take_while(|c| token_char(*c)).collect();
+    !word.is_empty()
+        && word.chars().any(|c| !c.is_ascii_lowercase())
+        && !word.starts_with(['$', '<', '{'])
+}
+
+/// "personal" as a word about someone's private life. The product's own "personal token" and
+/// "personal access token" are not.
+fn mentions_personal_matters(lower: &str) -> bool {
+    lower.match_indices("personal").any(|(at, _)| {
+        let before = lower[..at].chars().next_back();
+        let after = &lower[at + "personal".len()..];
+        let whole = !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        let next = after.trim_start_matches([' ', '-', '_']);
+        whole && !next.starts_with("token") && !next.starts_with("access token")
+    })
+}
+
+/// An absolute path into someone's home folder: `/Users/alice/…`, `/home/alice/…`,
+/// `C:\Users\alice\…`. API routes such as `/users/:id` or `/api/users/me` are not.
+fn home_path(text: &str) -> bool {
+    let name_follows = |rest: &str| rest.starts_with(|c: char| c.is_ascii_alphabetic());
+    let absolute = |at: usize| {
+        !text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))
+    };
+    let unix = ["/Users/", "/home/"].iter().any(|root| {
+        text.match_indices(root)
+            .any(|(at, _)| absolute(at) && name_follows(&text[at + root.len()..]))
+    });
+    let lower = text.to_ascii_lowercase();
+    let windows = ["c:\\users\\", "c:\\\\users\\\\"].iter().any(|root| {
+        lower
+            .match_indices(root)
+            .any(|(at, _)| name_follows(&lower[at + root.len()..]))
+    });
+    unix || windows
+}
+
+/// Which deterministic rule flags raw or quoted source text (a fixed label, never the matched
+/// content). Stricter than [`written_sensitive_reason`]: a credential word alone holds the
+/// source, because people state secrets in prose ("my password is x").
 pub fn sensitive_reason(text: &str) -> Option<&'static str> {
+    const WORDS: &[(&str, &str)] = &[
+        ("private_key", "keyword:private_key"),
+        ("private key", "keyword:private_key"),
+        ("password", "keyword:password"),
+        ("passwd", "keyword:password"),
+        ("api_key", "keyword:api_key"),
+        ("api-key", "keyword:api_key"),
+        ("access_token", "keyword:access_token"),
+        ("secret", "keyword:secret"),
+        ("bearer ", "keyword:bearer"),
+    ];
+    written_sensitive_reason(text).or_else(|| {
+        let lower = text.to_ascii_lowercase();
+        WORDS
+            .iter()
+            .find(|(word, _)| lower.contains(word))
+            .map(|(_, label)| *label)
+    })
+}
+
+/// Which deterministic rule flags text written for the team or a search query (a fixed label,
+/// never the matched content). Credential words in ordinary engineering prose pass ("add a
+/// password reset flow"); a credential with a value, a provider key, a home path, personal
+/// matters, contact details and instruction-framed text do not.
+/// Contact patterns are deliberately conservative and are not complete PII detection.
+pub fn written_sensitive_reason(text: &str) -> Option<&'static str> {
     let lower = text.to_ascii_lowercase();
     let normalized = lower.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.split_whitespace().any(looks_like_email) {
@@ -203,27 +422,20 @@ pub fn sensitive_reason(text: &str) -> Option<&'static str> {
     {
         return Some("prompt_injection");
     }
-    const RULES: &[(&str, &str)] = &[
-        ("private_key", "keyword:private_key"),
-        ("private key", "keyword:private_key"),
-        ("password", "keyword:password"),
-        ("passwd", "keyword:password"),
-        ("api_key", "keyword:api_key"),
-        ("api-key", "keyword:api_key"),
-        ("access_token", "keyword:access_token"),
-        ("secret", "keyword:secret"),
-        ("bearer ", "keyword:bearer"),
-        ("-----begin", "key_block"),
-        ("sk-", "prefix:sk-"),
-        ("ghp_", "prefix:ghp_"),
-        ("akia", "prefix:akia"),
-        ("personal", "keyword:personal"),
-        ("/users/", "home_path"),
-        ("/home/", "home_path"),
-        ("c:\\users\\", "home_path"),
-    ];
-    if let Some((_, label)) = RULES.iter().find(|(needle, _)| lower.contains(needle)) {
+    if lower.contains("-----begin") {
+        return Some("key_block");
+    }
+    if let Some(label) = prefixed_key(text) {
         return Some(label);
+    }
+    if let Some(label) = credential_assignment(text) {
+        return Some(label);
+    }
+    if mentions_personal_matters(&lower) {
+        return Some("keyword:personal");
+    }
+    if home_path(text) {
+        return Some("home_path");
     }
     text.split_whitespace()
         .any(|word| {

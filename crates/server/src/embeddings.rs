@@ -322,7 +322,7 @@ impl Embeddings {
 fn screen(text: &str, query: bool) -> Result<(), &'static str> {
     if text.trim().is_empty()
         || text.len() > if query { 1024 } else { 16384 }
-        || wk_summarize::sensitive(text)
+        || wk_summarize::written_sensitive(text)
     {
         return Err("input_rejected");
     }

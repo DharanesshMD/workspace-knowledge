@@ -411,7 +411,15 @@ pub(crate) async fn deliver_loaded(
     {
         return Err("source or policy changed; regenerate and review draft".into());
     }
-    if wk_summarize::sensitive(&v["card"].to_string()) {
+    // A card the developer's assistant wrote is screened like any written summary; drafts
+    // built from the conversation (rules or a model) keep the stricter raw-text screen.
+    let card = v["card"].to_string();
+    let flagged = if v["card"]["provenance"] == "assistant_written" {
+        wk_summarize::written_sensitive(&card)
+    } else {
+        wk_summarize::sensitive(&card)
+    };
+    if flagged {
         return Err("draft requires sensitive-content review".into());
     }
     let response = post_draft(dir, c, b, t, &v, owner_only).await?;
