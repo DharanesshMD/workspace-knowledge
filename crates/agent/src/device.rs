@@ -399,10 +399,94 @@ pub enum Action {
     CheckNativePolicy,
     Poll,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct AuthState {
     pub expires_at: i64,
+    /// Where the refresh token (kept in the OS keyring) is redeemed. Absent for sign-ins made
+    /// before renewal existed, or when the provider issued no refresh token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+}
+/// Renew this long before the access token expires, so a request never starts with one that
+/// is about to lapse.
+const RENEW_MARGIN_SECONDS: i64 = 60;
+const SIGN_IN_ENDED: &str = "collector sign-in expired or revoked; run device login";
+#[derive(Debug, PartialEq, Eq)]
+enum Renewal {
+    /// The access token has more than the margin left.
+    NotDue,
+    /// Due, and a refresh token is stored. `usable` says whether the current token still works
+    /// if renewal fails.
+    Due { usable: bool },
+    /// Due, with nothing to renew with: an older sign-in, or no refresh token was issued.
+    Unrenewable { usable: bool },
+}
+fn renewal_step(auth: &AuthState, now: i64) -> Renewal {
+    let usable = auth.expires_at > now + 5;
+    if auth.expires_at > now + RENEW_MARGIN_SECONDS {
+        Renewal::NotDue
+    } else if auth.issuer.is_some() && auth.client_id.is_some() {
+        Renewal::Due { usable }
+    } else {
+        Renewal::Unrenewable { usable }
+    }
+}
+fn read_auth(dir: &std::path::Path) -> Result<AuthState, String> {
+    serde_json::from_str(&state::read(&dir.join("device-auth.json"), 4096)?)
+        .map_err(|_| "invalid device authentication state".into())
+}
+/// Renew the collector's sign-in with its refresh token shortly before the access token
+/// expires. Does nothing for a collector that is not connected to a hosted server. Fails only
+/// when the current token no longer works and could not be renewed.
+pub async fn renew_if_needed(dir: &std::path::Path) -> Result<(), String> {
+    let Ok(c) = state::load(dir) else {
+        return Ok(());
+    };
+    if c.device.is_none() {
+        return Ok(());
+    }
+    let Ok(auth) = read_auth(dir) else {
+        return Ok(());
+    };
+    match renewal_step(&auth, daemon::now()?) {
+        Renewal::NotDue | Renewal::Unrenewable { usable: true } => Ok(()),
+        Renewal::Unrenewable { usable: false } => Err(SIGN_IN_ENDED.into()),
+        Renewal::Due { usable } => match renew(dir, &c, &auth).await {
+            Err(_) if usable => Ok(()),
+            outcome => outcome,
+        },
+    }
+}
+async fn renew(dir: &std::path::Path, c: &state::Config, auth: &AuthState) -> Result<(), String> {
+    let (Some(issuer), Some(client_id)) = (auth.issuer.clone(), auth.client_id.clone()) else {
+        return Err(SIGN_IN_ENDED.into());
+    };
+    let refresh_token = zeroize::Zeroizing::new(
+        String::from_utf8(state::secret(dir, "refresh-token")?.to_vec())
+            .map_err(|_| "invalid stored credential")?,
+    );
+    let stored = crate::native_login::Renewal {
+        issuer,
+        client_id,
+        refresh_token,
+    };
+    match crate::native_login::renew(&c.server, network::server_ca(c)?.as_deref(), &stored).await {
+        Ok(credential) => persist_auth(dir, &credential),
+        // `serve` and a command can renew at the same moment; if the provider rotated the
+        // refresh token, the one that lost finds the winner's fresh token already stored.
+        Err(wk_login::RefreshError::Rejected)
+            if read_auth(dir).is_ok_and(|now| now.expires_at > auth.expires_at) =>
+        {
+            Ok(())
+        }
+        Err(wk_login::RefreshError::Rejected) => Err(SIGN_IN_ENDED.into()),
+        Err(wk_login::RefreshError::Unavailable(_)) => {
+            Err("collector sign-in could not be renewed: identity provider unavailable".into())
+        }
+    }
 }
 async fn authenticate(
     server: &str,
@@ -421,6 +505,7 @@ async fn authenticate(
                     .map_err(|_| "synthetic WK_ACCESS_TOKEN required")?,
             ),
             expires_at: daemon::now()? + 300,
+            renewal: None,
         });
     }
     let attempt = crate::native_login::begin(server, ca).await?;
@@ -437,6 +522,16 @@ fn persist_auth(
     dir: &std::path::Path,
     credential: &crate::native_login::Credential,
 ) -> Result<(), String> {
+    let refresh = state::entry(dir, "refresh-token")?;
+    match &credential.renewal {
+        Some(r) => refresh
+            .set_secret(r.refresh_token.as_bytes())
+            .map_err(|_| "native credential storage failed")?,
+        None => match refresh.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(_) => return Err("native credential storage failed".into()),
+        },
+    }
     state::entry(dir, "server-token")?
         .set_secret(credential.token.as_bytes())
         .map_err(|_| "native credential storage failed")?;
@@ -444,13 +539,13 @@ fn persist_auth(
         &dir.join("device-auth.json"),
         &AuthState {
             expires_at: credential.expires_at,
+            issuer: credential.renewal.as_ref().map(|r| r.issuer.clone()),
+            client_id: credential.renewal.as_ref().map(|r| r.client_id.clone()),
         },
     )
 }
 pub fn credential_current(dir: &std::path::Path) -> Result<bool, String> {
-    let auth: AuthState = serde_json::from_str(&state::read(&dir.join("device-auth.json"), 1024)?)
-        .map_err(|_| "invalid device authentication state")?;
-    Ok(auth.expires_at > daemon::now()? + 5)
+    Ok(read_auth(dir)?.expires_at > daemon::now()? + 5)
 }
 /// Place the approved bundle in private state before any request, so registration uses it.
 /// Without `--ca-file` any leftover bundle is removed: trust is never inherited.
@@ -637,6 +732,51 @@ pub fn status(dir: &std::path::Path) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn renewal_is_due_a_minute_before_expiry_and_needs_a_stored_provider() {
+        let renewable = |expires_at| AuthState {
+            expires_at,
+            issuer: Some("https://id.example".into()),
+            client_id: Some("wk-collector".into()),
+        };
+        let older = |expires_at| AuthState {
+            expires_at,
+            ..Default::default()
+        };
+        let now = 1_000;
+        assert_eq!(renewal_step(&renewable(now + 61), now), Renewal::NotDue);
+        assert_eq!(
+            renewal_step(&renewable(now + 60), now),
+            Renewal::Due { usable: true }
+        );
+        assert_eq!(
+            renewal_step(&renewable(now), now),
+            Renewal::Due { usable: false }
+        );
+        assert_eq!(renewal_step(&older(now + 300), now), Renewal::NotDue);
+        assert_eq!(
+            renewal_step(&older(now + 30), now),
+            Renewal::Unrenewable { usable: true }
+        );
+        assert_eq!(
+            renewal_step(&older(now), now),
+            Renewal::Unrenewable { usable: false }
+        );
+    }
+    #[test]
+    fn sign_ins_saved_before_renewal_existed_still_load() {
+        let old: AuthState = serde_json::from_str(r#"{"expires_at":42}"#).unwrap();
+        assert_eq!(
+            (old.expires_at, old.issuer, old.client_id),
+            (42, None, None)
+        );
+        let written = serde_json::to_string(&AuthState {
+            expires_at: 42,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(written, r#"{"expires_at":42}"#);
+    }
     use crate::state;
     use ed25519_dalek::SigningKey;
     fn fixture() -> (
@@ -971,7 +1111,14 @@ mod tests {
         .unwrap();
         assert!(state::binding(&c).is_err());
         assert!(validate(&c, &b).is_ok());
-        state::save(&dir.join("device-auth.json"), &AuthState { expires_at: 0 }).unwrap();
+        state::save(
+            &dir.join("device-auth.json"),
+            &AuthState {
+                expires_at: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(!credential_current(&dir).unwrap());
         assert!(state::token(&dir, "server-token").is_err());
     }
