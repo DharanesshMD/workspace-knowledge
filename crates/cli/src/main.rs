@@ -334,7 +334,7 @@ fn forward(
     Ok(json!({"completed":true}))
 }
 fn search(product: &str, query: &str, limit: u32) -> Result<Value, String> {
-    if !wk_contracts::valid_id(product) || wk_summarize::sensitive(query) {
+    if !wk_contracts::valid_id(product) || wk_summarize::written_sensitive(query) {
         return Err("invalid or sensitive search".into());
     }
     let base = std::env::var("WK_SERVER_URL").map_err(|_| "WK_SERVER_URL required")?;

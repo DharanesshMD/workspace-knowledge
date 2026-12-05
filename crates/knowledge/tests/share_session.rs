@@ -228,11 +228,28 @@ async fn sensitive_text_is_rejected_and_nothing_is_stored() {
         }
         assert_eq!(
             w.k.share_session(&w.author, "demo", r).await.unwrap_err(),
-            ShareError::Sensitive,
+            ShareError::Sensitive("keyword:password"),
             "{field}"
         );
     }
     assert_eq!(stored(&w).await, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn ordinary_engineering_words_are_shared_and_published() {
+    let w = setup().await;
+    let mut r = share("Password reset flow for the users API");
+    r.intent = "Add DELETE /users/:id and a password reset flow".into();
+    r.rationale = "Secrets stay in the secrets manager; fix the task-queue retry first".into();
+    r.decisions = vec!["Developers connect with a personal token".into()];
+    let out = w.k.share_session(&w.author, "demo", r).await.unwrap();
+    assert!(out.published);
+    let hits =
+        w.k.search(&w.member, "demo", "password reset", 10)
+            .await
+            .unwrap();
+    assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [out.card_id]);
 }
 
 #[tokio::test]

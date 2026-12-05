@@ -74,7 +74,9 @@ impl Jev {
         let questions = questions(cards.as_array().ok_or("invalid cards")?.len());
         let body = json!({"model":self.model,"state":{"summaries":cards},"questions":questions});
         let encoded = serde_json::to_vec(&body).map_err(|_| "invalid state")?;
-        if encoded.len() > 65536 || wk_summarize::sensitive(&String::from_utf8_lossy(&encoded)) {
+        if encoded.len() > 65536
+            || wk_summarize::written_sensitive(&String::from_utf8_lossy(&encoded))
+        {
             return Err("decision input requires private review".into());
         }
         let mut digest = Sha256::new();

@@ -120,9 +120,9 @@ pub(crate) fn build(
     };
     card.validate()?;
     // `sensitive_reason` returns a fixed label, never the matched text.
-    if let Some(reason) =
-        wk_summarize::sensitive_reason(&serde_json::to_string(&card).map_err(|_| "invalid card")?)
-    {
+    if let Some(reason) = wk_summarize::written_sensitive_reason(
+        &serde_json::to_string(&card).map_err(|_| "invalid card")?,
+    ) {
         return Err(format!("card requires private review ({reason})"));
     }
     // The assistant's words are stored as written, not redacted. But anything the history
@@ -203,7 +203,7 @@ pub(crate) enum Readiness {
 pub(crate) fn assistant_ready(draft: &Value, policy_hash: &str, revision: u64) -> Readiness {
     if draft["policy_hash"] != policy_hash || draft["card"]["policy_revision"] != revision {
         Readiness::Consume
-    } else if wk_summarize::sensitive(&draft["card"].to_string()) {
+    } else if wk_summarize::written_sensitive(&draft["card"].to_string()) {
         Readiness::Hold
     } else {
         Readiness::Ready
@@ -565,7 +565,7 @@ mod tests {
         }
         // Sensitive content holds without consuming.
         let mut sensitive = draft.clone();
-        sensitive["card"]["rationale"] = json!(["pass", "word"].concat());
+        sensitive["card"]["rationale"] = json!(["pass", "word=hunter2"].concat());
         assert_eq!(
             settled(&sensitive, "hash1", &json!(7), false),
             (Ok(Readiness::Hold), true)
@@ -593,7 +593,7 @@ mod tests {
         assert_eq!(assistant_ready(&draft, "other", 7), Readiness::Consume);
         assert_eq!(assistant_ready(&draft, "hash1", 8), Readiness::Consume);
         let mut sensitive = draft.clone();
-        sensitive["card"]["rationale"] = json!(["pass", "word"].concat());
+        sensitive["card"]["rationale"] = json!(["pass", "word=hunter2"].concat());
         assert_eq!(assistant_ready(&sensitive, "hash1", 7), Readiness::Hold);
         // A mismatch outranks sensitivity: such a draft can never be valid.
         assert_eq!(assistant_ready(&sensitive, "hash1", 9), Readiness::Consume);

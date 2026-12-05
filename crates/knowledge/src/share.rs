@@ -76,9 +76,9 @@ pub enum ShareError {
     /// The member holds several services in this product; the caller must pick one.
     #[error("service required: choose one of {0:?}")]
     ServiceRequired(Vec<String>),
-    /// Privacy screening refused the text. Nothing was stored.
-    #[error("summary requires private review")]
-    Sensitive,
+    /// Privacy screening refused the text, by the named rule. Nothing was stored.
+    #[error("summary requires private review ({0})")]
+    Sensitive(&'static str),
     #[error(transparent)]
     Failed(#[from] Error),
 }
@@ -108,10 +108,12 @@ impl Knowledge {
             },
         };
         let files = clean_files(&request.files)?;
-        if !files.is_empty()
-            && wk_summarize::sensitive(&serde_json::json!({ "files": files }).to_string())
-        {
-            return Err(ShareError::Sensitive);
+        if !files.is_empty() {
+            if let Some(rule) = wk_summarize::written_sensitive_reason(
+                &serde_json::json!({ "files": files }).to_string(),
+            ) {
+                return Err(ShareError::Sensitive(rule));
+            }
         }
         let key = self
             .share_key(
@@ -143,8 +145,10 @@ impl Knowledge {
         };
         body.validate().map_err(|_| Error::Invalid)?;
         // The same screen `POST /v1/cards` applies to the whole submission.
-        if wk_summarize::sensitive(&serde_json::to_string(&body).map_err(|_| Error::Invalid)?) {
-            return Err(ShareError::Sensitive);
+        if let Some(rule) = wk_summarize::written_sensitive_reason(
+            &serde_json::to_string(&body).map_err(|_| Error::Invalid)?,
+        ) {
+            return Err(ShareError::Sensitive(rule));
         }
         let card = self.submit_publishing(actor, product, body, true).await?;
         self.record_card_files(actor, product, card.id, &files)

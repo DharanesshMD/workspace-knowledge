@@ -14,7 +14,7 @@ pub(crate) async fn search_for(
     {
         return Err(Error::Invalid.into());
     }
-    if wk_summarize::sensitive(q) {
+    if wk_summarize::written_sensitive(q) {
         return Err(Failure(StatusCode::UNPROCESSABLE_ENTITY, "sensitive_query"));
     }
     // Authorize before provider use; final candidate SQL rechecks after inference.
