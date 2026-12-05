@@ -121,4 +121,28 @@ mod tests {
         envelope.key_id = "unknown".into();
         assert!(trust.verify(&envelope, 150).is_err());
     }
+    /// Signed with ed25519-dalek 2.2.0 (curve25519-dalek 4.1.3) from seed [7; 32]. Envelopes
+    /// signed before the RUSTSEC-2026-0620 upgrade must still verify byte for byte.
+    #[test]
+    fn envelopes_signed_by_ed25519_dalek_2_still_verify() {
+        let trust:Trust=serde_json::from_value(json!({"keys":{"ci":{"public_key_hex":"ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c","provider":"ci","org":"team","product":"product","hosts":["example.org"]}}})).unwrap();
+        let payload = r#"{"event_id":"33333333-3333-4333-8333-333333333333","org":"team","product":"product","card_id":"44444444-4444-4444-8444-444444444444","card_revision":1,"issued_at":100,"expires_at":200,"evidence":{"provider":"ci","reference":"https://example.org/build/1","code_revision":"abcdef123","kind":"tests_verified","metadata":{"passed":true,"command":"cargo test","executed_at":"synthetic","environment":"synthetic"}}}"#;
+        let signature_hex = "50520f55e34b5db64610e5d1ef98d31ac492fd16556b4dd05d37a21604ec1fd617791b9f1341bf48c9264d3ccace5cfb5a84e05080aea3a658f407814942120f";
+        let mut envelope = Envelope {
+            key_id: "ci".into(),
+            payload: payload.into(),
+            signature_hex: signature_hex.into(),
+        };
+        assert!(trust.verify(&envelope, 150).is_ok());
+        assert_eq!(
+            hex::encode(
+                SigningKey::from_bytes(&[7; 32])
+                    .sign(payload.as_bytes())
+                    .to_bytes()
+            ),
+            signature_hex
+        );
+        envelope.signature_hex.replace_range(0..2, "51");
+        assert!(trust.verify(&envelope, 150).is_err());
+    }
 }

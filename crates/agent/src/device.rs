@@ -1209,6 +1209,45 @@ mod tests {
             )
         }
     }
+    /// Produced with ed25519-dalek 2.2.0 (curve25519-dalek 4.1.3). Device keys stored before the
+    /// RUSTSEC-2026-0620 upgrade must keep their registered public key and proof signatures.
+    #[test]
+    fn device_keys_and_proofs_match_ed25519_dalek_2() {
+        let public = "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
+        let signature = "4ba2e7f6883a5605c43d5f4c0778e8a8ecd056933cd0b6355587c9c538a0ff8db930dc4cd3c4f49f468dc5baab9c9b54056789a583a4d09942d7a8da3499ba0a";
+        let key = SigningKey::from_bytes(&[7; 32]);
+        assert_eq!(hex::encode(key.verifying_key().to_bytes()), public);
+        let nonce = uuid::Uuid::from_u128(0x1111_1111_1111_4111_8111_1111_1111_1111);
+        let id = uuid::Uuid::from_u128(0x2222_2222_2222_4222_8222_2222_2222_2222);
+        let proof = proof_headers(
+            &key,
+            "https://team.example",
+            "POST",
+            "/collector/policy",
+            10,
+            nonce,
+            id,
+            "upstream-token",
+            b"{}",
+        )
+        .unwrap();
+        assert_eq!(proof.get("x-wk-signature").unwrap(), signature);
+        let old: [u8; 32] = hex::decode(public).unwrap().try_into().unwrap();
+        let old = ed25519_dalek::VerifyingKey::from_bytes(&old).unwrap();
+        let sig = ed25519_dalek::Signature::from_slice(&hex::decode(signature).unwrap()).unwrap();
+        let message = signing_bytes(
+            "https://team.example",
+            "POST",
+            "/collector/policy",
+            10,
+            nonce,
+            id,
+            "upstream-token",
+            b"{}",
+        );
+        assert!(!old.is_weak());
+        assert!(old.verify_strict(&message, &sig).is_ok());
+    }
     #[test]
     fn unsigned_collectors_are_only_allowed_on_literal_loopback() {
         assert!(require_device_for_remote("http://127.0.0.1:4141", false).is_ok());
