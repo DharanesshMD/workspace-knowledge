@@ -837,7 +837,7 @@ impl KnowledgeMcp {
             } => {
                 let commands: Vec<String> = services
                     .iter()
-                    .map(|s| approval::connect_command(&binding_file, s, &self.base))
+                    .map(|s| approval::connect_command(&consent, &binding_file, s, &self.base))
                     .collect();
                 let receipt = engage::receipt(&consent, folder);
                 // On, but approved from another coding tool: this one has something to add.
@@ -1813,9 +1813,17 @@ mod workspace_tests {
         assert_eq!(report["approved"], true);
         assert_eq!(names(&report, "approved_services"), ["backend"]);
         assert_eq!(names(&report, "candidate_services"), ["backend", "web"]);
-        let want = approval::connect_command(&file, "backend", &w.origin);
+        let want = approval::connect_command(&w.consent, &file, "backend", &w.origin);
         assert!(report["next"].as_str().unwrap().contains(&want), "{report}");
-        assert!(want.starts_with("wk-agent device connect --binding "));
+        let collector = approval::collector_dir(&w.consent, "backend");
+        assert!(
+            !collector.starts_with(&w.folder),
+            "collector state stays outside the product"
+        );
+        assert!(want.starts_with(&format!(
+            "wk-agent --state-dir {} device connect --binding ",
+            approval::shell(&collector.to_string_lossy())
+        )));
         assert!(want.ends_with(&format!("--service backend --server {} --yes", w.origin)));
     }
     #[tokio::test]

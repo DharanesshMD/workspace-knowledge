@@ -123,7 +123,7 @@ fn html(text: &str) -> String {
     out
 }
 /// Quote for a POSIX shell only when needed, so a copied command is exact.
-fn shell(text: &str) -> String {
+pub(crate) fn shell(text: &str) -> String {
     if !text.is_empty()
         && text
             .bytes()
@@ -134,10 +134,20 @@ fn shell(text: &str) -> String {
         format!("'{}'", text.replace('\'', "'\\''"))
     }
 }
-/// The exact command that connects the collector for one approved service.
-pub fn connect_command(binding: &Path, service: &str, server: &str) -> String {
+/// Where the collector for one service keeps its private state: beside the consent directory,
+/// outside every product folder, and one directory per service because a collector state binds
+/// exactly one service.
+pub fn collector_dir(consent: &Path, service: &str) -> PathBuf {
+    consent
+        .parent()
+        .unwrap_or(consent)
+        .join(format!("collector-{service}"))
+}
+/// The exact command that connects the collector for one approved service, ready to paste.
+pub fn connect_command(consent: &Path, binding: &Path, service: &str, server: &str) -> String {
     format!(
-        "wk-agent device connect --binding {} --service {} --server {} --yes",
+        "wk-agent --state-dir {} device connect --binding {} --service {} --server {} --yes",
+        shell(&collector_dir(consent, service).to_string_lossy()),
         shell(&binding.to_string_lossy()),
         shell(service),
         shell(server)
@@ -471,7 +481,7 @@ impl Shared {
                     .map(|s| {
                         format!(
                             "<li><code>{}</code></li>",
-                            html(&connect_command(file, s, &p.server))
+                            html(&connect_command(&p.consent, file, s, &p.server))
                         )
                     })
                     .collect();
@@ -797,7 +807,7 @@ mod tests {
         let file = wk_scope::consent::binding_file(&state, &f.folder).unwrap();
         assert!(file.is_file());
         for service in ["backend", "web"] {
-            let command = connect_command(&file, service, "https://wk.example");
+            let command = connect_command(&f.consent, &file, service, "https://wk.example");
             assert!(
                 done.contains(&html(&command)),
                 "the page shows the exact collector command: {command}"
