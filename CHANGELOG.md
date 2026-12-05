@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- The collector stays signed in. A native `device connect`/`device login` now keeps the identity provider's refresh token in the OS credential store and renews the access token a minute before it expires: in `wk-agent serve`'s loop, and before any command other than `init`, hooks and connect/login. Before this, uploads stopped after five minutes with the bundled Keycloak realm (`accessTokenLifespan` 300 s) and nothing said why. `serve` now prints one line on stderr when a background poll or processing pass starts failing (or fails differently), and one line when it recovers. Collectors signed in before this keep working until their token expires; run `device login` once to store a refresh token. (#35)
+- The privacy screen refuses real secrets, not ordinary engineering words. Summaries written by an agent or a person (`knowledge.share_session`, `knowledge.record`, feedback, search and context queries, hosted and bridge, and `/wk-summarize` drafts) are checked with a precise screen. It still refuses:
+  - prefixed keys (`sk-`, `ghp_`, `github_pat_`, `xoxb-`/`xoxp-`, `AKIA`, `AIza`) of 16 or more characters,
+  - credentials with an assigned value (`password=…`, `api_key: "…"`, `--password x`),
+  - bearer values, PEM blocks, absolute home paths, personal matters, email addresses, phone numbers, postal addresses and prompt injection.
+
+  "password reset flow", "personal token", "task-queue" and "/users/:id" now pass. Captured conversation keeps the strict screen, so a transcript that only mentions a credential word is still held. A refusal now names the rule that matched. The server's `/v1/share` error body gains `"rule"`, and the `wk-mcp` bridge passes the rule on to the agent. **Behavior change:** summaries that were refused only for a bare word now publish. (#36)
+- The approval page prints a collector command that runs as pasted. It now includes the required `--state-dir`, pointing at `collector-<service>` beside the consent directory, outside the project folder. (#37)
+- A missed capture event holds only its own session. When `serve` was down or a hook failed, `wk-agent` used to write `capture-gap.json`, which stopped all drafting until `reset-capture --yes` discarded every pending draft. Now:
+  - When the session is known, the next processing pass holds only that session, with no content kept, and the others carry on.
+  - Unreadable hook input and native or Cursor-recovery clients still stop all drafting, as before.
+  - A native client whose installed version no longer matches its enrollment has capture turned off for that client instead of writing a gap. A first-time enrollment with the wrong version now reports `native_version_unverified`, not "changed".
+  - New hints for `native_version_unverified`, `native_version_unavailable` and `collector_authorization_denied`. `wk-agent doctor` reports `capture_gap`. (#38)
+
 ## v0.1.0-alpha.4 — source-only MCP alpha
 
 See the [release notes](docs/operations/alpha4-release.md) for setup, upgrade and client coverage. The release updates rustix, url and the Vite development server to address dependency advisories.
