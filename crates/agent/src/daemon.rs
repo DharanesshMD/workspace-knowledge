@@ -156,6 +156,31 @@ pub async fn health(dir: &Path) -> Result<Value, String> {
         .map_err(|_| "collector unavailable")?;
     wk_summarize::bounded_json(r, 65536).await
 }
+/// What the background loop last reported, so a lasting problem is printed once, not every tick.
+#[derive(Default)]
+struct Problems {
+    last: Option<String>,
+}
+impl Problems {
+    /// The line to print for this tick's outcome, if it differs from what was last reported.
+    fn update(&mut self, outcome: Result<(), String>) -> Option<String> {
+        match outcome {
+            Ok(()) => self
+                .last
+                .take()
+                .map(|_| "wk-agent serve: background work recovered".to_string()),
+            Err(e) if self.last.as_deref() == Some(e.as_str()) => None,
+            Err(e) => {
+                let line = match crate::support_hint::explain(&e) {
+                    Some(help) => format!("wk-agent serve: {e} ({help})"),
+                    None => format!("wk-agent serve: {e}"),
+                };
+                self.last = Some(e);
+                Some(line)
+            }
+        }
+    }
+}
 async fn retention_loop(mut store: wk_local::LocalStore) {
     let mut ticks = tokio::time::interval(std::time::Duration::from_secs(15));
     loop {
@@ -193,10 +218,15 @@ pub async fn serve(dir: PathBuf) -> Result<Value, String> {
     let retention = tokio::spawn(retention_loop(state::store(&dir)?));
     let background = tokio::spawn(async move {
         let mut ticks = tokio::time::interval(std::time::Duration::from_secs(15));
+        let mut problems = Problems::default();
         loop {
             ticks.tick().await;
-            let _ = crate::device::poll(&dir).await;
-            let _ = crate::process::run(&dir).await;
+            let renewed = crate::device::renew_if_needed(&dir).await;
+            let polled = crate::device::poll(&dir).await;
+            let processed = crate::process::run(&dir).await.map(|_| ());
+            if let Some(line) = problems.update(renewed.and(polled).and(processed)) {
+                eprintln!("{line}");
+            }
         }
     });
     let result = axum::serve(listener, router)
@@ -214,6 +244,25 @@ pub async fn serve(dir: PathBuf) -> Result<Value, String> {
 #[cfg(test)]
 mod retention_tests {
     use super::*;
+    #[test]
+    fn a_lasting_background_problem_is_reported_once_and_its_recovery_once() {
+        let mut p = Problems::default();
+        assert_eq!(p.update(Ok(())), None);
+        let expired = || Err("collector sign-in expired or revoked; run device login".to_string());
+        assert_eq!(
+            p.update(expired()).as_deref(),
+            Some("wk-agent serve: collector sign-in expired or revoked; run device login")
+        );
+        assert_eq!(p.update(expired()), None);
+        assert!(p
+            .update(Err("identity provider unavailable".into()))
+            .is_some());
+        assert_eq!(
+            p.update(Ok(())).as_deref(),
+            Some("wk-agent serve: background work recovered")
+        );
+        assert_eq!(p.update(Ok(())), None);
+    }
     #[tokio::test]
     async fn expiry_runs_while_inference_is_pending() {
         let d = tempfile::tempdir().unwrap();

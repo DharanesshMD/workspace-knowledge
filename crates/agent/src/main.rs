@@ -282,6 +282,21 @@ async fn run(cli: Cli) -> Result<Value, String> {
             }
     );
     let state = state::private_dir(&cli.state_dir, create)?;
+    // Renew a sign-in that is about to expire, so commands keep working when `serve` (which
+    // renews on its own) is not running. A failure is not fatal here: a command that needs the
+    // server then reports that the sign-in expired. Capture hooks never wait on the network.
+    let skip_renewal = matches!(
+        &cli.command,
+        Command::Init { .. }
+            | Command::Hook { .. }
+            | Command::Prompt { .. }
+            | Command::Device {
+                action: device::Action::Connect(_) | device::Action::Login { .. }
+            }
+    );
+    if !skip_renewal {
+        let _ = device::renew_if_needed(&state).await;
+    }
     match cli.command {
         Command::Device { action } => device::run(&state, action).await,
         Command::Init {

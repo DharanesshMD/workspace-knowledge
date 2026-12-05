@@ -11,10 +11,20 @@ struct Config {
 pub struct Attempt {
     pub url: String,
     inner: wk_login::Attempt,
+    issuer: String,
+    client_id: String,
 }
 pub struct Credential {
     pub token: zeroize::Zeroizing<String>,
     pub expires_at: i64,
+    /// Present when the provider issued a refresh token: lets the collector renew the access
+    /// token without a browser until the provider ends the session.
+    pub renewal: Option<Renewal>,
+}
+pub struct Renewal {
+    pub issuer: String,
+    pub client_id: String,
+    pub refresh_token: zeroize::Zeroizing<String>,
 }
 /// Start a login. `ca` is the operator-approved private CA bundle for the server and its
 /// identity provider; without one the public roots apply.
@@ -55,6 +65,8 @@ pub async fn begin(server: &str, ca: Option<&[reqwest::Certificate]>) -> Result<
     Ok(Attempt {
         url: inner.url.clone(),
         inner,
+        issuer,
+        client_id,
     })
 }
 impl Attempt {
@@ -72,8 +84,47 @@ impl Attempt {
         Ok(Credential {
             token: tokens.access_token,
             expires_at: daemon::now()? + tokens.expires_in as i64,
+            renewal: tokens.refresh_token.map(|refresh_token| Renewal {
+                issuer: self.issuer,
+                client_id: self.client_id,
+                refresh_token,
+            }),
         })
     }
+}
+/// Exchange the stored refresh token for a new access token, without a browser. The provider
+/// may rotate the refresh token; the returned credential carries whichever one is now current.
+pub async fn renew(
+    server: &str,
+    ca: Option<&[reqwest::Certificate]>,
+    renewal: &Renewal,
+) -> Result<Credential, wk_login::RefreshError> {
+    let origin = network::server_url(server).map_err(wk_login::RefreshError::Unavailable)?;
+    let tokens = wk_login::refresh(
+        &wk_login::Request {
+            issuer: &renewal.issuer,
+            client_id: &renewal.client_id,
+            development: origin.starts_with("http://"),
+            resource: None,
+            scopes: &[],
+            done_message: "",
+        },
+        ca,
+        &renewal.refresh_token,
+    )
+    .await?;
+    Ok(Credential {
+        token: tokens.access_token,
+        expires_at: daemon::now().map_err(wk_login::RefreshError::Unavailable)?
+            + tokens.expires_in as i64,
+        renewal: Some(Renewal {
+            issuer: renewal.issuer.clone(),
+            client_id: renewal.client_id.clone(),
+            refresh_token: tokens
+                .refresh_token
+                .unwrap_or_else(|| renewal.refresh_token.clone()),
+        }),
+    })
 }
 #[cfg(test)]
 mod live_tests {
@@ -151,7 +202,11 @@ mod live_tests {
             let result = finish(attempt, &grant).await;
             assert_eq!(result.is_err(), bad_nonce);
             if let Ok(credential) = result {
-                assert_eq!(credential.token.as_str(), "synthetic-upstream-credential")
+                assert_eq!(credential.token.as_str(), "synthetic-upstream-credential");
+                assert!(
+                    credential.renewal.is_none(),
+                    "no refresh token was issued, so there is nothing to renew with"
+                );
             }
             server.abort();
         }
@@ -175,6 +230,60 @@ mod live_tests {
         let credential = finish(attempt, &grant).await.unwrap();
         assert_eq!(credential.token.as_str(), "synthetic-upstream-credential");
         server.abort();
+    }
+    #[tokio::test]
+    async fn renewal_exchanges_the_refresh_token_without_a_browser() {
+        use wk_login::test_support::{pki, provider, serve, Behaviour, Shared, CLIENT};
+        use wk_login::RefreshError;
+        for rotate in [false, true] {
+            let seen = Shared::default();
+            seen.lock().unwrap().valid.insert("refresh-1".into());
+            let routed = seen.clone();
+            let (issuer, server) = serve(move |origin| {
+                provider(
+                    origin,
+                    &routed,
+                    Behaviour {
+                        lifetime: 300,
+                        rotate,
+                        audience: None,
+                        issue_refresh: true,
+                    },
+                )
+            })
+            .await;
+            let ca = wk_summarize::tls::parse_ca_bundle(&pki().ca).unwrap();
+            let stored = Renewal {
+                issuer: issuer.clone(),
+                client_id: CLIENT.into(),
+                refresh_token: zeroize::Zeroizing::new("refresh-1".into()),
+            };
+            let before = daemon::now().unwrap();
+            let renewed = renew("https://wk.example", Some(&ca), &stored)
+                .await
+                .unwrap();
+            assert_eq!(renewed.token.as_str(), "access-1");
+            assert!(renewed.expires_at >= before + 300);
+            let next = renewed.renewal.unwrap();
+            assert_eq!(
+                (next.issuer.as_str(), next.client_id.as_str()),
+                (issuer.as_str(), CLIENT)
+            );
+            assert_eq!(
+                next.refresh_token.as_str(),
+                if rotate { "refresh-2" } else { "refresh-1" },
+                "a rotated refresh token replaces the stored one; otherwise it is kept"
+            );
+            let revoked = Renewal {
+                refresh_token: zeroize::Zeroizing::new("revoked".into()),
+                ..stored
+            };
+            assert_eq!(
+                renew("https://wk.example", Some(&ca), &revoked).await.err(),
+                Some(RefreshError::Rejected)
+            );
+            server.abort();
+        }
     }
     #[tokio::test]
     async fn native_login_rejects_incomplete_interactive_discovery() {
