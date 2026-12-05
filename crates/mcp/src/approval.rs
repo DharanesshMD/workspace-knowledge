@@ -123,7 +123,7 @@ fn html(text: &str) -> String {
     out
 }
 /// Quote for a POSIX shell only when needed, so a copied command is exact.
-fn shell(text: &str) -> String {
+pub(crate) fn shell(text: &str) -> String {
     if !text.is_empty()
         && text
             .bytes()

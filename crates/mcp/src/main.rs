@@ -1809,7 +1809,7 @@ mod workspace_tests {
         );
         assert!(want.starts_with(&format!(
             "wk-agent --state-dir {} device connect --binding ",
-            collector.display()
+            approval::shell(&collector.to_string_lossy())
         )));
         assert!(want.ends_with(&format!("--service backend --server {} --yes", w.origin)));
     }
