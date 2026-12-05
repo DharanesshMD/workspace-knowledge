@@ -31,7 +31,7 @@ fn check_current(
     now: i64,
     revision: u64,
 ) -> Result<(), String> {
-    if dir.join("capture-gap.json").exists() {
+    if crate::gap::blocks_all(dir) {
         return Err("capture_gap".into());
     }
     let key = draft["source_id"].as_str().ok_or("source_missing")?;
@@ -47,7 +47,7 @@ fn check_current(
     Ok(())
 }
 pub async fn validate_draft(dir: &Path, draft: &Value) -> Result<std::fs::File, String> {
-    if dir.join("capture-gap.json").exists() {
+    if crate::gap::blocks_all(dir) {
         return Err("capture_gap".into());
     }
     let key = draft["source_id"].as_str().ok_or("source_missing")?;
@@ -101,7 +101,7 @@ fn turn_card(
     Ok(card)
 }
 pub async fn run(dir: &Path) -> Result<usize, String> {
-    if dir.join("capture-gap.json").exists() {
+    if crate::gap::blocks_all(dir) {
         return Ok(0);
     }
     let c = state::load(dir)?;

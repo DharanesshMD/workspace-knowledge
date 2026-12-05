@@ -115,6 +115,10 @@ pub fn enroll(dir: &Path, client: Client) -> Result<(), String> {
     let c = state::load(dir)?;
     let b = state::binding(&c)?;
     let (v, surface) = version(client);
+    // A first enrollment on another version has nothing that "changed": say what is wrong.
+    if installed(client)? != v {
+        return Err("native_version_unverified".into());
+    }
     let e = Enrollment {
         client,
         version: v.into(),

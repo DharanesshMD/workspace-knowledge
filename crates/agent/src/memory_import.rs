@@ -163,7 +163,7 @@ async fn import(dir: &Path, yes: bool, files: &[PathBuf]) -> Result<Value, Strin
     if !yes {
         return Err("review `wk-agent memory scan` first and pass --yes".into());
     }
-    if dir.join("capture-gap.json").exists() {
+    if crate::gap::blocks_all(dir) {
         return Err("capture gap requires clean-session reset".into());
     }
     let c = state::load(dir)?;

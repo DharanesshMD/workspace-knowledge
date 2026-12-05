@@ -4,9 +4,10 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 pub async fn run(dir: &Path) -> Result<Value, String> {
     state::store(dir)?.purge_expired(daemon::now()?)?;
+    crate::gap::settle(dir)?;
     crate::cursor_capture::reconcile(dir).await?;
     crate::native_capture::reconcile(dir).await?;
-    if dir.join("capture-gap.json").exists() {
+    if crate::gap::blocks_all(dir) {
         return Err("capture gap requires reset into a clean session".into());
     }
     let c = state::load(dir)?;
@@ -256,9 +257,10 @@ async fn post_draft_as(
     }
     network::post(c, t, "/v1/cards", &body).await
 }
-/// A capture gap blocks every delivery until the developer resets into a clean session.
+/// A miss that could not be tied to one session blocks every delivery until the developer
+/// resets into a clean session. A session's own miss holds only that session.
 pub(crate) fn check_gap(dir: &Path) -> Result<(), String> {
-    if dir.join("capture-gap.json").exists() {
+    if crate::gap::blocks_all(dir) {
         return Err("capture gap requires clean-session reset".into());
     }
     Ok(())
